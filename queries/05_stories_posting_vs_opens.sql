@@ -1,30 +1,39 @@
--- QUESTION:
---   Did treatment users open (consume) Stories less, as the cannibalization
---   assumption predicted, and separately, did they POST (create) Stories
---   more or less?
+-- ============================================================================
+-- 05_stories_posting_vs_opens.sql
+-- ============================================================================
+-- QUESTION: Did treatment users open Stories less (as assumed) -- and
+--           separately, did they POST Stories more or less?
+-- WHY IT MATTERS: Treating open/post as two separate metrics rather than
+--           one blended "Stories activity" number is what reveals the
+--           headline twist -- consumption stayed flat, creation rose.
+-- APPROACH: Build one row per test user first (so the denominator is every
+--           user, not only users who have that event), then compare:
+--             - opens per user  (consumption)
+--             - % of users who posted at least once  (creation)
+-- EXPECTED: control 134.29 opens / 25.48% posting,
+--           treatment 137.10 opens / 29.60% posting.
+-- ============================================================================
 
--- WHY IT MATTERS:
---   This is the query that surfaces the project's headline twist. The
---   team's working assumption was "more Reels will cannibalize Stories."
---   Treating "Stories opens" and "Stories posts" as two separate metrics
---   -- rather than one blended "Stories activity" number is what reveals
---   that consumption didn't drop AND creation rose sharply. Collapsing
---   them into one metric would have hidden the finding entirely.
-
--- APPROACH:
---   % of users who opened/posted at least once, by variant and event
---   type, over the full test window. Using % of users (not raw event
---   counts) avoids a handful of power-users skewing the picture.
+WITH test_users AS (
+    SELECT user_id, variant
+    FROM experiment_assignments
+    WHERE affected_by_srm_bug = FALSE
+),
+per_user AS (
+    SELECT
+        tu.variant,
+        tu.user_id,
+        SUM(CASE WHEN se.event_type = 'open' THEN 1 ELSE 0 END) AS n_opens,
+        MAX(CASE WHEN se.event_type = 'post' THEN 1 ELSE 0 END) AS posted
+    FROM test_users tu
+    LEFT JOIN stories_events se ON se.user_id = tu.user_id
+    GROUP BY tu.variant, tu.user_id
+)
 SELECT
-    ea.variant,
-    se.event_type,
-    COUNT(DISTINCT se.user_id)                                   AS n_users_with_event,
-    COUNT(DISTINCT ea.user_id)                                   AS n_users_total,
-    ROUND(100.0 * COUNT(DISTINCT se.user_id) / COUNT(DISTINCT ea.user_id), 2)
-        AS pct_of_users
-FROM experiment_assignments ea
-LEFT JOIN stories_events se
-    ON ea.user_id = se.user_id
-WHERE ea.affected_by_srm_bug = FALSE
-GROUP BY ea.variant, se.event_type
-ORDER BY ea.variant, se.event_type;
+    variant,
+    COUNT(*)                          AS n_users,
+    ROUND(AVG(n_opens), 2)            AS opens_per_user,
+    ROUND(100.0 * AVG(posted), 2)     AS posting_rate_pct
+FROM per_user
+GROUP BY variant
+ORDER BY variant;

@@ -1,45 +1,56 @@
--- QUESTION:
---   Does the Reels-engagement lift and the Stories-posting lift behave the
---   same way over the 4-week test window, or does one decay (a novelty
---   effect) while the other builds (a habit-forming)?
+-- ============================================================================
+-- 07_weekly_novelty_ramp_trend.sql
+-- ============================================================================
+-- QUESTION: Does Reels engagement lift and Stories posting lift behave
+--           the same way over 4 weeks, or does one decay while the other
+--           builds?
+-- WHY IT MATTERS: Reveals whether the posting lift is a durable habit
+--           forming or a novelty spike about to vanish.
+-- APPROACH: Bucket by test week (days 1-7, 8-14, 15-21, 22-28 from the
+--           2026-04-01 start) so every week is a full 7 days. A calendar
+--           DATE_TRUNC('week') would split the 28 days into 5 buckets with
+--           partial first and last weeks. Denominators are every test user
+--           (not only users active that week).
+-- EXPECTED: Reels engagement lift decays: +13.9%, +7.4%, +4.6%, +3.6%.
+--           Stories posting lift builds then eases but holds: +4.2%,
+--           +25.0%, +28.2%, +18.8%.
+-- ============================================================================
 
--- WHY IT MATTERS:
---   A lift measured only at the end of a test can't tell you whether it's
---   durable. Breaking both metrics out by week is what reveals that Reels
---   engagement decays in a classic novelty pattern, while Stories posting
---   does the opposite -- which is the evidence that the posting effect is
---   a real behavior change worth recommending action on, not a curiosity
---   spike about to vanish.
-
--- APPROACH:
---   Bucket events into week_number (0-3) relative to the test start, then
---   compute each metric's rate per week, per variant. Two separate
---   queries below since they pull from two different tables.
-
--- Weekly Reels engagement rate: engagements/impressions, by week and variant
+-- Weekly Reels engagement rate (reel engagement events / reel impressions)
 SELECT
-    CAST((julianday(fi.served_at) - julianday('2026-04-01')) / 7 AS INT) AS week_number,
+    FLOOR((fi.served_at::date - DATE '2026-04-01') / 7.0) + 1 AS test_week,
     ea.variant,
-    COUNT(DISTINCT ree.event_id) * 1.0 / COUNT(DISTINCT fi.impression_id) AS engagement_rate
+    ROUND(100.0 * COUNT(DISTINCT ree.event_id) / COUNT(DISTINCT fi.impression_id), 2) AS engagement_rate_pct
 FROM feed_impressions fi
 JOIN experiment_assignments ea ON fi.user_id = ea.user_id
 LEFT JOIN reel_engagement_events ree ON fi.impression_id = ree.impression_id
 WHERE ea.affected_by_srm_bug = FALSE
-GROUP BY week_number, ea.variant
-ORDER BY week_number, ea.variant;
+GROUP BY 1, 2
+ORDER BY 1, 2;
 
--- Weekly Stories posting rate: % of users posting, by week and variant
+-- Weekly Stories posting rate (% of all test users who posted that week)
+WITH test_users AS (
+    SELECT user_id, variant
+    FROM experiment_assignments
+    WHERE affected_by_srm_bug = FALSE
+),
+n_users AS (
+    SELECT variant, COUNT(*) AS n FROM test_users GROUP BY variant
+),
+posters AS (
+    SELECT
+        tu.variant,
+        FLOOR((se.event_at::date - DATE '2026-04-01') / 7.0) + 1 AS test_week,
+        COUNT(DISTINCT se.user_id) AS n_posters
+    FROM stories_events se
+    JOIN test_users tu ON se.user_id = tu.user_id
+    WHERE se.event_type = 'post'
+    GROUP BY 1, 2
+)
 SELECT
-    CAST((julianday(se.event_at) - julianday('2026-04-01')) / 7 AS INT) AS week_number,
-    ea.variant,
-    COUNT(DISTINCT CASE WHEN se.event_type = 'post' THEN se.user_id END) * 1.0
-        / COUNT(DISTINCT ea.user_id) AS posting_rate
-FROM experiment_assignments ea
-LEFT JOIN stories_events se ON ea.user_id = se.user_id
-WHERE ea.affected_by_srm_bug = FALSE
-GROUP BY week_number, ea.variant
-ORDER BY week_number, ea.variant;
-
--- NOTE: julianday() is SQLite-specific (used for local testing against this
--- project's sample data). In PostgreSQL, replace the week_number expression
--- with: EXTRACT(DAY FROM served_at - DATE '2026-04-01')::INT / 7
+    p.test_week,
+    p.variant,
+    ROUND(100.0 * p.n_posters / n.n, 2) AS posting_rate_pct
+FROM posters p
+JOIN n_users n ON p.variant = n.variant
+ORDER BY 1, 2;
